@@ -1,0 +1,25 @@
+{
+  "name": "line-0200-conversationrelay-npc",
+  "version": "1.0.0",
+  "description": "Line 0200 — The 5cm Window Lost & Found: a stateful Voice-First NPC built on Twilio ConversationRelay with real-time barge-in handling, DTMF desk controls, and persistent SQLite caller memory.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dev": "node --watch src/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "twilio",
+    "conversation-relay",
+    "voice-ai",
+    "npc",
+    "websocket",
+    "sqlite",
+    "barge-in",
+    "dtmf"
+  ]
+}

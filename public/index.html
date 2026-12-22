@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Line 0200 — The 5cm Window Lost &amp; Found | Twilio ConversationRelay NPC</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="lamp-dot" id="lampDot" aria-hidden="true"></div>
+      <div>
+        <div class="brand-title">LINE 0200 <span class="brand-sep">/</span> THE 5CM WINDOW LOST &amp; FOUND</div>
+        <div class="brand-sub">Twilio ConversationRelay Voice-First NPC · Clerk Min · Midnight Rail Desk</div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <span class="pill pill-neutral" id="aiModeBadge">MODE: LOCAL</span>
+      <span class="pill pill-standby" id="callStateBadge">STANDBY · 00:00</span>
+      <button type="button" class="btn btn-ghost" id="btnTwimlModal">Inspect TwiML XML</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- LEFT COLUMN: MIDNIGHT TELEPHONE CONSOLE -->
+    <section class="panel phone-panel" aria-label="Midnight Telephone Console">
+      <div class="panel-head">
+        <h2>Telephone Handset &amp; Voice Turn-Taking</h2>
+        <span class="hint-tag">Exact ConversationRelay WS Protocol</span>
+      </div>
+
+      <!-- Caller ID & Dial Controls -->
+      <div class="dial-bar">
+        <div class="caller-select-wrap">
+          <label for="callerIdInput">Caller Number (SQLite Memory Key)</label>
+          <div class="caller-input-row">
+            <input
+              id="callerIdInput"
+              type="text"
+              value="+14155550199"
+              placeholder="+14155550199"
+              spellcheck="false"
+            />
+            <button type="button" class="btn btn-chip" data-preset="+14155550199">Caller A</button>
+            <button type="button" class="btn btn-chip" data-preset="+12125550214">Caller B</button>
+          </div>
+        </div>
+
+        <div class="dial-actions">
+          <button type="button" class="btn btn-primary" id="btnDial">Dial Line 0200</button>
+          <button type="button" class="btn btn-danger" id="btnHangup" disabled>Hang Up</button>
+          <button type="button" class="btn btn-ghost" id="btnResetCaller" title="Delete SQLite memory for this phone number">
+            Reset Memory
+          </button>
+        </div>
+      </div>
+
+      <!-- Audio & Voice Controls Strip -->
+      <div class="voice-strip">
+        <div class="cadence-meter" id="cadenceMeter" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div class="cue-label" id="soundCueLabel">WINDOW: 5cm · WET ASPHALT</div>
+        <div class="voice-toggles">
+          <label class="toggle-chip">
+            <input type="checkbox" id="toggleTts" />
+            <span>Browser TTS</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="toggleFoley" />
+            <span>Station Foley</span>
+          </label>
+          <button type="button" class="btn btn-chip" id="btnMic" disabled>Mic Off</button>
+        </div>
+      </div>
+
+      <!-- Live Transcript -->
+      <div class="transcript" id="transcript" role="log" aria-live="polite">
+        <div class="empty-state">
+          <p class="empty-title">Station 0200 desk line is idle.</p>
+          <p class="empty-body">
+            Click <strong>Dial Line 0200</strong> to open a live ConversationRelay WebSocket session,
+            log a lost item, test mid-sentence <strong>Barge-In Interrupt</strong>, then hang up and
+            dial again from the same number to hear Min remember you.
+          </p>
+        </div>
+      </div>
+
+      <!-- Quick Scenario Prompts -->
+      <div class="quick-prompts" aria-label="Quick voice prompts">
+        <button type="button" class="btn btn-quick" data-prompt="I left a black umbrella on the 1:40 train.">
+          "Left a black umbrella"
+        </button>
+        <button type="button" class="btn btn-quick" data-prompt="Why do you keep the window open five centimeters?">
+          "Why 5cm window?"
+        </button>
+        <button type="button" class="btn btn-quick" data-prompt="Can you open Drawer 3 and check the envelope?">
+          "Open Drawer 3"
+        </button>
+        <button type="button" class="btn btn-quick" data-prompt="Read the back of the note inside the envelope.">
+          "Read the back"
+        </button>
+      </div>
+
+      <!-- Prompt Input + Barge-In Interrupt -->
+      <form class="prompt-bar" id="promptForm">
+        <input
+          id="promptInput"
+          type="text"
+          placeholder="Speak or type what the caller says..."
+          autocomplete="off"
+          disabled
+        />
+        <button type="button" class="btn btn-interrupt" id="btnInterrupt" disabled>
+          Interrupt (Barge-In)
+        </button>
+        <button type="submit" class="btn btn-send" id="btnSend" disabled>
+          Send Prompt
+        </button>
+      </form>
+
+      <!-- DTMF Keypad -->
+      <div class="dtmf-section">
+        <div class="dtmf-header">
+          <span class="dtmf-title">DTMF Phone Keypad</span>
+          <span class="dtmf-legend">0 Bell · 1 Coats · 2 Metal · 3 Drawer 3 · 5 Window · 9 Ledger · # Bye</span>
+        </div>
+        <div class="dtmf-grid" id="dtmfGrid">
+          <button type="button" class="dtmf-key" data-digit="1" disabled><strong>1</strong><span>Shelf 1</span></button>
+          <button type="button" class="dtmf-key" data-digit="2" disabled><strong>2</strong><span>Shelf 2</span></button>
+          <button type="button" class="dtmf-key" data-digit="3" disabled><strong>3</strong><span>Drawer 3</span></button>
+          <button type="button" class="dtmf-key" data-digit="4" disabled><strong>4</strong><span>—</span></button>
+          <button type="button" class="dtmf-key" data-digit="5" disabled><strong>5</strong><span>5cm Win</span></button>
+          <button type="button" class="dtmf-key" data-digit="6" disabled><strong>6</strong><span>—</span></button>
+          <button type="button" class="dtmf-key" data-digit="7" disabled><strong>7</strong><span>—</span></button>
+          <button type="button" class="dtmf-key" data-digit="8" disabled><strong>8</strong><span>—</span></button>
+          <button type="button" class="dtmf-key" data-digit="9" disabled><strong>9</strong><span>Ledger</span></button>
+          <button type="button" class="dtmf-key" data-digit="*" disabled><strong>*</strong><span>—</span></button>
+          <button type="button" class="dtmf-key" data-digit="0" disabled><strong>0</strong><span>Bell</span></button>
+          <button type="button" class="dtmf-key" data-digit="#" disabled><strong>#</strong><span>Hang Up</span></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN: MEMORY DOSSIER + PROTOCOL INSPECTOR -->
+    <section class="right-stack">
+      <!-- SQLite Caller Memory Dossier -->
+      <div class="panel dossier-panel" aria-label="Persistent SQLite Caller Memory">
+        <div class="panel-head">
+          <h2>Persistent SQLite Caller Dossier</h2>
+          <span class="mood-badge" id="moodBadge">MOOD: DRY</span>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">CALL COUNT</div>
+            <div class="kpi-val" id="kpiCalls">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">ARC STAGE</div>
+            <div class="kpi-val" id="kpiStage">1 / 4</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">TRUST</div>
+            <div class="kpi-val" id="kpiTrust">12</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">BARGE-INS</div>
+            <div class="kpi-val" id="kpiInterrupts">0</div>
+          </div>
+        </div>
+
+        <div class="dossier-rows">
+          <div class="dossier-block">
+            <div class="block-label">Logged Lost Items &amp; Shelf Tags</div>
+            <div class="chip-list" id="itemsList">
+              <span class="chip chip-muted">No items logged yet</span>
+            </div>
+          </div>
+          <div class="dossier-block">
+            <div class="block-label">Mystery Clues Found</div>
+            <div class="chip-list" id="cluesList">
+              <span class="chip chip-muted">None discovered yet</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Twilio ConversationRelay WebSocket Inspector -->
+      <div class="panel inspector-panel" aria-label="ConversationRelay WebSocket Inspector">
+        <div class="panel-head">
+          <h2>ConversationRelay Wire Inspector</h2>
+          <div class="inspector-meta">
+            <span id="metricTtft">TTFT: —</span>
+            <span id="metricFrames">FRAMES: 0</span>
+            <button type="button" class="btn btn-mini" id="btnClearLog">Clear</button>
+          </div>
+        </div>
+        <div class="wire-log" id="wireLog">
+          <div class="wire-empty">Waiting for WebSocket handshake on <code>/ws?inspector=1</code>...</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- TwiML XML Modal -->
+  <div class="modal-backdrop hidden" id="twimlModal" role="dialog" aria-modal="true" aria-labelledby="twimlModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="twimlModalTitle">Live POST /twiml ConversationRelay XML</h3>
+        <button type="button" class="btn btn-ghost" id="btnCloseTwiml">Close</button>
+      </div>
+      <p class="modal-note">
+        Exact TwiML returned to Twilio when an inbound call hits <code>POST /twiml</code> for the selected caller number.
+      </p>
+      <pre class="code-box" id="twimlXmlOutput">Loading...</pre>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
