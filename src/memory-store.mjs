@@ -130,6 +130,13 @@ export class MemoryStore {
     return res.changes > 0;
   }
 
+  resetAll() {
+    this.db.prepare('DELETE FROM turns').run();
+    this.db.prepare('DELETE FROM call_sessions').run();
+    const res = this.db.prepare('DELETE FROM callers').run();
+    return res.changes;
+  }
+
   /**
    * Starts or resumes a caller record when a new Twilio ConversationRelay call begins.
    * Increments call_count and updates episode_stage for returning callers.
@@ -260,8 +267,34 @@ export class MemoryStore {
   }
 
   /**
+   * Increments caller & session interruption counters without mutating any prior
+   * SQLite turn row (used when an in-flight stream is aborted before its row is inserted).
+   */
+  recordInterruption({ sessionId, callerId: rawCallerId }) {
+    const callerId = normalizeCallerId(rawCallerId);
+    this.db
+      .prepare(
+        `UPDATE callers
+         SET interruption_count = interruption_count + 1, last_called_at = ?
+         WHERE caller_id = ?`
+      )
+      .run(new Date().toISOString(), callerId);
+
+    this.db
+      .prepare(
+        `UPDATE call_sessions
+         SET interruptions_in_call = interruptions_in_call + 1
+         WHERE session_id = ?`
+      )
+      .run(sessionId);
+
+    return this.getCaller(callerId);
+  }
+
+  /**
    * Truncates the latest assistant turn in SQLite to exact `utteranceUntilInterrupt`
-   * when Twilio ConversationRelay reports a barge-in interruption.
+   * when Twilio ConversationRelay reports a barge-in interruption AFTER streaming
+   * already wrote the assistant turn row (e.g. while Twilio TTS was still playing).
    */
   truncateLastAssistantTurn({ sessionId, callerId: rawCallerId, utteranceUntilInterrupt }) {
     const callerId = normalizeCallerId(rawCallerId);
@@ -283,23 +316,7 @@ export class MemoryStore {
         .run(savedContent, lastRow.id);
     }
 
-    this.db
-      .prepare(
-        `UPDATE callers
-         SET interruption_count = interruption_count + 1, last_called_at = ?
-         WHERE caller_id = ?`
-      )
-      .run(new Date().toISOString(), callerId);
-
-    this.db
-      .prepare(
-        `UPDATE call_sessions
-         SET interruptions_in_call = interruptions_in_call + 1
-         WHERE session_id = ?`
-      )
-      .run(sessionId);
-
-    return this.getCaller(callerId);
+    return this.recordInterruption({ sessionId, callerId });
   }
 
   recordDtmf(sessionId) {

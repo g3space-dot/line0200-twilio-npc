@@ -83,11 +83,13 @@ AI_MODE=byok
 LLM_PROVIDER=openai
 OPENAI_API_KEY=your_key_here
 
-# Production Twilio webhook security
+# Production Twilio webhook & outbound endpoint security
 TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 TWILIO_AUTH_TOKEN=your_twilio_auth_token
 TWILIO_PHONE_NUMBER=+1XXXXXXXXXX
 TWILIO_VALIDATE_SIGNATURE=true
+OUTBOUND_ACCESS_TOKEN=choose_a_strong_random_secret_for_public_deployments
+OUTBOUND_MAX_PER_HOUR=5
 ```
 
 Restart the server (`npm start`).
@@ -127,6 +129,26 @@ curl -X POST http://127.0.0.1:3080/twiml -d "From=+14155550199&To=+14155550200&C
 └── test/
     └── server.test.mjs        # Automated tests (TwiML, HMAC, WS, barge-in, DTMF, callbacks)
 ```
+
+---
+
+## Cost Transparency
+
+| Mode | Runtime Cost | What Is Metered |
+| --- | --- | --- |
+| **Local Browser Simulator (`AI_MODE=local`)** | **$0.00** | Runs 100% locally via Node.js built-ins (`node:sqlite` + local deterministic narrative engine + optional browser Web Speech API). Zero Twilio or LLM API charges. |
+| **Live Twilio PSTN Calls (`POST /twiml` + `WS /ws`)** | **Metered Twilio usage** | Live calls incur standard **Twilio Programmable Voice**, **ConversationRelay**, **STT** (e.g., Deepgram), and **TTS** (e.g., Google Journey) per-minute/character charges against your upgraded Twilio balance (not `$0`). |
+| **Optional BYOK LLM (`AI_MODE=byok`)** | **Metered LLM usage** | Calling OpenAI, Anthropic, or Gemini incurs your own provider token fees in addition to Twilio telephony costs. |
+
+To protect promo credits on public judging deployments, `POST /api/outbound-call` supports optional `OUTBOUND_ACCESS_TOKEN` authentication (`Authorization: Bearer <token>` or `x-outbound-token`) and enforces an in-memory rolling cap of **`OUTBOUND_MAX_PER_HOUR` live calls/hour (default: `5`)**.
+
+---
+
+## Caller Privacy & Retention
+
+- **Synthetic Test Scenarios Only**: Line 0200 is a fictional Lost & Found NPC prototype designed for synthetic test scenarios — callers should not share real personal, financial, or sensitive information.
+- **Automatic Disclosure**: The Browser Phone UI and live call flow explicitly identify Line 0200 as an AI-powered hackathon voice NPC demo.
+- **SQLite Retention & Immediate Purge**: Caller state (`call_count`, fictional shelf tags, clues, and turn transcripts) is stored locally in SQLite (`SQLITE_DB_PATH`, default `./data/line0200.sqlite`, gitignored) solely to demonstrate cross-call memory. Purge a single caller immediately via `DELETE /api/caller/<E.164>` or `POST /api/reset` (`{"callerId": "+1..."}`), or wipe all stored test records in one call via `POST /api/reset` (or the **Reset Caller** button in the simulator).
 
 ---
 

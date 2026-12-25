@@ -13,6 +13,7 @@
  *  - GET  /*: Browser Phone Simulator & ConversationRelay Inspector UI.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -71,6 +72,8 @@ export function readConfig(overrides = {}) {
     twilioAccountSid: overrides.twilioAccountSid ?? process.env.TWILIO_ACCOUNT_SID ?? '',
     twilioAuthToken: overrides.twilioAuthToken ?? process.env.TWILIO_AUTH_TOKEN ?? '',
     twilioPhoneNumber: overrides.twilioPhoneNumber ?? process.env.TWILIO_PHONE_NUMBER ?? '',
+    outboundAccessToken: overrides.outboundAccessToken ?? process.env.OUTBOUND_ACCESS_TOKEN ?? '',
+    outboundMaxPerHour: Number(overrides.outboundMaxPerHour ?? process.env.OUTBOUND_MAX_PER_HOUR ?? 5),
     validateSignature:
       overrides.validateSignature !== undefined
         ? Boolean(overrides.validateSignature)
@@ -128,9 +131,27 @@ function sendJson(res, statusCode, data) {
   res.end(body);
 }
 
+function safeTokenEquals(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function extractOutboundToken(req) {
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (/^Bearer\s+/i.test(authHeader)) {
+    return authHeader.replace(/^Bearer\s+/i, '').trim();
+  }
+  return String(req.headers['x-outbound-token'] || '').trim();
+}
+
 export function createAppServer(overrides = {}) {
   const config = readConfig(overrides);
   const memoryStore = new MemoryStore(config.sqliteDbPath);
+  const fetchImpl = overrides.fetchImpl || globalThis.fetch;
+  const outboundCallTimestamps = [];
+  const ONE_HOUR_MS = 60 * 60 * 1000;
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -231,8 +252,30 @@ export function createAppServer(overrides = {}) {
         }
       }
 
-      // 4. Optional Outbound Call Trigger (for live Twilio demo or honest dry-run locally)
+      // 3b. SQLite Privacy Reset / Purge Endpoint (`POST /api/reset`)
+      if (req.method === 'POST' && pathname === '/api/reset') {
+        const rawBody = await readBody(req);
+        const body = parseParams(rawBody, req.headers['content-type'] || '');
+        const callerId = String(body.callerId || urlObj.searchParams.get('callerId') || '').trim();
+        if (callerId) {
+          const deleted = memoryStore.deleteCaller(callerId);
+          return sendJson(res, 200, { reset: true, scope: 'caller', callerId, deleted });
+        }
+        const purgedCallers = memoryStore.resetAll();
+        return sendJson(res, 200, { reset: true, scope: 'all', purgedCallers });
+      }
+
+      // 4. Optional Outbound Call Trigger (protected by optional OUTBOUND_ACCESS_TOKEN + hourly rate limit)
       if (req.method === 'POST' && pathname === '/api/outbound-call') {
+        if (config.outboundAccessToken) {
+          const suppliedToken = extractOutboundToken(req);
+          if (!safeTokenEquals(suppliedToken, config.outboundAccessToken)) {
+            return sendJson(res, 401, {
+              error: 'Unauthorized: provide a valid Authorization: Bearer <token> or x-outbound-token header.',
+            });
+          }
+        }
+
         const rawBody = await readBody(req);
         const body = parseParams(rawBody, req.headers['content-type'] || '');
         const to = String(body.to || '').trim();
@@ -257,6 +300,23 @@ export function createAppServer(overrides = {}) {
           });
         }
 
+        // Enforce rolling per-hour cap on live PSTN outbound calls to protect promo credits
+        const nowMs = Date.now();
+        while (outboundCallTimestamps.length > 0 && nowMs - outboundCallTimestamps[0] >= ONE_HOUR_MS) {
+          outboundCallTimestamps.shift();
+        }
+        const maxPerHour = Math.max(1, Number(config.outboundMaxPerHour || 5));
+        if (outboundCallTimestamps.length >= maxPerHour) {
+          const oldest = outboundCallTimestamps[0];
+          const retryAfterSeconds = Math.max(1, Math.ceil((oldest + ONE_HOUR_MS - nowMs) / 1000));
+          return sendJson(res, 429, {
+            error: `Outbound PSTN rate limit exceeded (max ${maxPerHour} live calls/hour).`,
+            limitPerHour: maxPerHour,
+            retryAfterSeconds,
+          });
+        }
+        outboundCallTimestamps.push(nowMs);
+
         const twimlUrl = `${config.publicBaseUrl.replace(/\/+$/, '')}/twiml`;
         const auth = Buffer.from(`${config.twilioAccountSid}:${config.twilioAuthToken}`).toString('base64');
         const form = new URLSearchParams({
@@ -265,7 +325,7 @@ export function createAppServer(overrides = {}) {
           Url: twimlUrl,
         });
 
-        const twilioRes = await fetch(
+        const twilioRes = await fetchImpl(
           `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(config.twilioAccountSid)}/Calls.json`,
           {
             method: 'POST',

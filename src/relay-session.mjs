@@ -29,6 +29,7 @@ export class RelaySession {
 
     this.activeAbort = null;
     this.activeTurnText = '';
+    this.activeInterruptUtterance = null;
     this.pendingInterruption = null;
     this.turnQueue = Promise.resolve();
 
@@ -115,14 +116,9 @@ export class RelaySession {
     });
 
     // For real Twilio PSTN calls, welcomeGreeting is spoken by <ConversationRelay welcomeGreeting="..."/>.
-    // For browser inspector sessions (or if client explicitly requests streamWelcome), stream it over WS.
+    // For browser inspector sessions (or if client explicitly requests streamWelcome), stream it over WS
+    // and record the turn once streaming finishes/aborts so barge-in never mutates a prior row.
     if (this.inspectorMode || msg.customParameters?.streamWelcome === 'true') {
-      this.memoryStore.recordTurn({
-        sessionId: this.sessionId,
-        callerId: this.callerId,
-        role: 'assistant',
-        content: welcomeGreeting,
-      });
       this._enqueueTurn(() => this._streamStaticText(welcomeGreeting));
     }
   }
@@ -131,6 +127,7 @@ export class RelaySession {
     const controller = new AbortController();
     this.activeAbort = controller;
     this.activeTurnText = '';
+    this.activeInterruptUtterance = null;
 
     const words = text.split(/\s+/).filter(Boolean);
     for (let i = 0; i < words.length; i += 3) {
@@ -163,6 +160,23 @@ export class RelaySession {
     if (this.activeAbort === controller) {
       this.activeAbort = null;
     }
+
+    const wasInterrupted = Boolean(controller.signal.aborted || this.activeInterruptUtterance !== null);
+    const interruptedPrefix = this.activeInterruptUtterance;
+    this.activeInterruptUtterance = null;
+
+    if (this.isSetup) {
+      const savedContent = wasInterrupted
+        ? `${interruptedPrefix || this.activeTurnText.trim() || text.slice(0, 48)} [interrupted]`
+        : text;
+      this.memoryStore.recordTurn({
+        sessionId: this.sessionId,
+        callerId: this.callerId,
+        role: 'assistant',
+        content: savedContent,
+        wasInterrupted,
+      });
+    }
   }
 
   _handleInterrupt(msg) {
@@ -170,14 +184,19 @@ export class RelaySession {
       String(msg.utteranceUntilInterrupt ?? '').trim() || this.activeTurnText.trim();
     const durationMs = Number(msg.durationUntilInterruptMs || 0);
 
-    // 1. Immediately cancel any in-flight token stream so Twilio stops receiving stale tokens
+    // 1. Distinguish mid-stream barge-in (turn not yet written to SQLite) from
+    //    post-stream barge-in (row already written while Twilio TTS was still playing).
     if (this.activeAbort) {
+      this.activeInterruptUtterance = utteranceUntilInterrupt;
       this.activeAbort.abort();
       this.activeAbort = null;
-    }
-
-    // 2. Persist exact truncation in SQLite so next turn knows what Min actually finished saying
-    if (this.isSetup) {
+      if (this.isSetup) {
+        this.caller = this.memoryStore.recordInterruption({
+          sessionId: this.sessionId,
+          callerId: this.callerId,
+        });
+      }
+    } else if (this.isSetup) {
       this.caller = this.memoryStore.truncateLastAssistantTurn({
         sessionId: this.sessionId,
         callerId: this.callerId,
@@ -250,6 +269,7 @@ export class RelaySession {
     const controller = new AbortController();
     this.activeAbort = controller;
     this.activeTurnText = '';
+    this.activeInterruptUtterance = null;
 
     const interruptionCtx = this.pendingInterruption;
     this.pendingInterruption = null;
@@ -288,13 +308,20 @@ export class RelaySession {
       this.activeAbort = null;
     }
 
+    const interruptedUtterance = this.activeInterruptUtterance;
+    this.activeInterruptUtterance = null;
+    const wasInterrupted = Boolean(result.aborted || interruptedUtterance !== null);
+    const savedContent = wasInterrupted
+      ? `${interruptedUtterance || result.fullText || this.activeTurnText.trim()} [interrupted]`
+      : (result.fullText || this.activeTurnText.trim());
+
     this.caller = this.memoryStore.updateCaller(this.callerId, result.patch);
     this.memoryStore.recordTurn({
       sessionId: this.sessionId,
       callerId: this.callerId,
       role: 'assistant',
-      content: result.fullText || this.activeTurnText.trim(),
-      wasInterrupted: result.aborted,
+      content: savedContent,
+      wasInterrupted,
     });
 
     this._sendMeta('turn_complete', {

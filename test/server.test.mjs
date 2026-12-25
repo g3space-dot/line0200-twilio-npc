@@ -213,16 +213,29 @@ test('ConversationRelay WS lifecycle: setup -> prompt -> streaming text -> barge
   const dtmfTurn = await client.collectTurnText();
   assert.match(dtmfTurn.text, /eight centimeters/i);
 
-  // Verify persisted SQLite state via REST API
+  // Verify persisted SQLite state AND turn integrity via REST API
   const dossierRes = await fetch(`${baseUrl}/api/caller/${encodeURIComponent(caller)}`);
   assert.equal(dossierRes.status, 200);
-  const { caller: saved } = await dossierRes.json();
+  const { caller: saved, recentTurns } = await dossierRes.json();
   assert.equal(saved.callCount, 1);
   assert.equal(saved.interruptionCount, 1);
   assert.equal(saved.windowOpenCm, 8);
   assert.ok(saved.itemsLogged.some((i) => i.key === 'umbrella'));
   assert.ok(saved.cluesUnlocked.includes('unclaimed_drawer_3'));
   assert.ok(saved.cluesUnlocked.includes('wet_asphalt_5cm'));
+
+  // Regression guard for barge-in SQLite race:
+  // Turn 1 (black umbrella) MUST remain completely intact when Turn 2 is interrupted mid-stream!
+  const assistantTurns = recentTurns.filter((t) => t.role === 'assistant');
+  assert.ok(assistantTurns.length >= 3, `Expected >=3 assistant turns, got ${assistantTurns.length}`);
+  assert.equal(assistantTurns[0].content, turn1.text, 'Turn 1 SQLite row must remain intact');
+  assert.equal(assistantTurns[0].wasInterrupted, false, 'Turn 1 must not be marked interrupted');
+  assert.equal(
+    assistantTurns[1].content,
+    `${partialSpoken} [interrupted]`,
+    'Turn 2 SQLite row must store exact interrupted utterance'
+  );
+  assert.equal(assistantTurns[1].wasInterrupted, true, 'Turn 2 must be marked interrupted');
 
   client.close();
 });
@@ -337,4 +350,194 @@ test('ConversationRelay error recovery, Drawer 3 lock gate, and DTMF # end frame
   assert.equal(parsedHandoff.reason, 'npc_goodbye');
 
   client.close();
+});
+
+test('Mid-stream barge-in on Turn 2 preserves Welcome Greeting (Turn 1) SQLite row verbatim, and post-stream interrupt truncates completed row', async (t) => {
+  const dbPath = tempDbPath('bargein-race');
+  const app = createAppServer({
+    port: 0,
+    sqliteDbPath: dbPath,
+    localChunkMs: 30,
+  });
+
+  t.after(async () => {
+    await app.close();
+    for (const ext of ['', '-wal', '-shm']) {
+      if (fs.existsSync(dbPath + ext)) fs.unlinkSync(dbPath + ext);
+    }
+  });
+
+  const { baseUrl, wsUrl } = await app.listen();
+  const caller = '+14155550299';
+
+  const client = await openWs(`${wsUrl}?inspector=1`);
+  client.send({
+    type: 'setup',
+    sessionId: 'VX-RACE-1',
+    callSid: 'CA-RACE-1',
+    from: caller,
+    to: '+14155550200',
+  });
+
+  // Turn 1: Welcome greeting completes cleanly
+  const welcome = await client.collectTurnText();
+  assert.match(welcome.text, /five centimeters/i);
+
+  // Turn 2: Interrupted MID-STREAM while activeAbort is non-null
+  client.send({
+    type: 'prompt',
+    voicePrompt: 'Why do you keep the window open five centimeters?',
+    last: true,
+  });
+  let heardPrefix = '';
+  for (let i = 0; i < 10; i++) {
+    const f = await client.nextFrame();
+    if (f.type === 'text') {
+      heardPrefix += f.token;
+      if (heardPrefix.trim().split(/\s+/).length >= 3) break;
+    }
+  }
+  const exactPrefix = heardPrefix.trim();
+  client.send({
+    type: 'interrupt',
+    utteranceUntilInterrupt: exactPrefix,
+    durationUntilInterruptMs: 420,
+  });
+  await new Promise((r) => setTimeout(r, 120));
+
+  // Verify SQLite: Welcome greeting (Turn 1) is 100% intact; Turn 2 has `[interrupted]`
+  const res1 = await fetch(`${baseUrl}/api/caller/${encodeURIComponent(caller)}`);
+  const { recentTurns: turnsAfterMid } = await res1.json();
+  const asst1 = turnsAfterMid.filter((row) => row.role === 'assistant');
+  assert.equal(asst1.length, 2);
+  assert.equal(asst1[0].content, welcome.text);
+  assert.equal(asst1[0].wasInterrupted, false);
+  assert.equal(asst1[1].content, `${exactPrefix} [interrupted]`);
+  assert.equal(asst1[1].wasInterrupted, true);
+
+  // Turn 3: Completes streaming (activeAbort === null), then Twilio reports late TTS interrupt
+  client.send({ type: 'dtmf', digit: '1' });
+  const turn3 = await client.collectTurnText();
+  assert.match(turn3.text, /Shelf One/i);
+  await new Promise((r) => setTimeout(r, 40));
+
+  client.send({
+    type: 'interrupt',
+    utteranceUntilInterrupt: 'Shelf One. Three black umbrellas',
+    durationUntilInterruptMs: 900,
+  });
+  await new Promise((r) => setTimeout(r, 60));
+
+  const res2 = await fetch(`${baseUrl}/api/caller/${encodeURIComponent(caller)}`);
+  const { caller: finalCaller, recentTurns: turnsAfterPost } = await res2.json();
+  const asst2 = turnsAfterPost.filter((row) => row.role === 'assistant');
+  assert.equal(asst2.length, 3);
+  assert.equal(asst2[0].content, welcome.text, 'Welcome greeting still untouched');
+  assert.equal(asst2[2].content, 'Shelf One. Three black umbrellas [interrupted]');
+  assert.equal(asst2[2].wasInterrupted, true);
+  assert.equal(finalCaller.interruptionCount, 2);
+
+  // Verify POST /api/reset purges caller dossier cleanly
+  const resetRes = await fetch(`${baseUrl}/api/reset`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ callerId: caller }),
+  });
+  assert.equal(resetRes.status, 200);
+  const afterReset = await fetch(`${baseUrl}/api/caller/${encodeURIComponent(caller)}`);
+  assert.equal(afterReset.status, 404);
+
+  client.close();
+});
+
+test('POST /api/outbound-call enforces OUTBOUND_ACCESS_TOKEN and per-hour live call rate limit', async (t) => {
+  const dbPath = tempDbPath('outbound-guard');
+  let mockTwilioCalls = 0;
+  const mockFetch = async () => {
+    mockTwilioCalls += 1;
+    return {
+      ok: true,
+      status: 201,
+      json: async () => ({ sid: `CA-MOCK-${mockTwilioCalls}`, status: 'queued' }),
+    };
+  };
+
+  const app = createAppServer({
+    port: 0,
+    sqliteDbPath: dbPath,
+    twilioAccountSid: 'AC00000000000000000000000000000000',
+    twilioAuthToken: 'mock_auth_token_for_unit_test',
+    twilioPhoneNumber: '+14155550200',
+    publicBaseUrl: 'https://line0200.example.test',
+    outboundAccessToken: 'judge-secret-token-2027',
+    outboundMaxPerHour: 2,
+    fetchImpl: mockFetch,
+  });
+
+  t.after(async () => {
+    await app.close();
+    for (const ext of ['', '-wal', '-shm']) {
+      if (fs.existsSync(dbPath + ext)) fs.unlinkSync(dbPath + ext);
+    }
+  });
+
+  const { baseUrl } = await app.listen();
+
+  // 1. Missing token -> 401
+  const noAuth = await fetch(`${baseUrl}/api/outbound-call`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ to: '+14155550199' }),
+  });
+  assert.equal(noAuth.status, 401);
+
+  // 2. Wrong token -> 401
+  const badAuth = await fetch(`${baseUrl}/api/outbound-call`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer wrong-token',
+    },
+    body: JSON.stringify({ to: '+14155550199' }),
+  });
+  assert.equal(badAuth.status, 401);
+
+  // 3. Valid Authorization: Bearer token -> 201 (call #1)
+  const ok1 = await fetch(`${baseUrl}/api/outbound-call`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer judge-secret-token-2027',
+    },
+    body: JSON.stringify({ to: '+14155550199' }),
+  });
+  assert.equal(ok1.status, 201);
+  const j1 = await ok1.json();
+  assert.equal(j1.mode, 'live');
+  assert.equal(j1.callSid, 'CA-MOCK-1');
+
+  // 4. Valid x-outbound-token header -> 201 (call #2)
+  const ok2 = await fetch(`${baseUrl}/api/outbound-call`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-outbound-token': 'judge-secret-token-2027',
+    },
+    body: JSON.stringify({ to: '+14155550188' }),
+  });
+  assert.equal(ok2.status, 201);
+
+  // 5. Call #3 exceeds outboundMaxPerHour (2) -> 429
+  const limited = await fetch(`${baseUrl}/api/outbound-call`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-outbound-token': 'judge-secret-token-2027',
+    },
+    body: JSON.stringify({ to: '+14155550177' }),
+  });
+  assert.equal(limited.status, 429);
+  const limJson = await limited.json();
+  assert.equal(limJson.limitPerHour, 2);
+  assert.equal(mockTwilioCalls, 2);
 });
